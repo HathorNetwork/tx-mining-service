@@ -612,8 +612,15 @@ class StratumProtocol(JSONRPCProtocol):
         :param clean: if clean is True, the miner will be forced to abort the
             current job and immediately start mining the new job
         """
-        # Set job's share weight
-        job.share_weight = min(self.current_weight, job.get_weight())
+        # Set job's share weight.
+        # A tx job accepts one share, and a share below the tx weight does not solve
+        # the tx. The estimator does not use tx shares either. So a tx job asks for
+        # the tx weight: a miner with a lower weight must not spend its job on a
+        # share that cannot solve the tx.
+        if job.is_block:
+            job.share_weight = min(self.current_weight, job.get_weight())
+        else:
+            job.share_weight = job.get_weight()
 
         # Set miner address.
         if job.is_block and self.miner_address:

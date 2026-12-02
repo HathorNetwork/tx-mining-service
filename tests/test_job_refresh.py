@@ -195,6 +195,72 @@ class BlockWorkTimeTestCase(FakeTimeMixin, unittest.TestCase):
         )
 
 
+class ShareWeightTestCase(unittest.TestCase):
+    def setUp(self):
+        self.manager = MagicMock()
+        self.manager.tx_queue = []
+        self.protocol = StratumProtocol(self.manager)
+        self.protocol.connection_made(MagicMock())
+        self.protocol.send_request = MagicMock(return_value=None)  # type: ignore[method-assign]
+        self.protocol.send_error = MagicMock(return_value=None)  # type: ignore[method-assign]
+        self.protocol.send_result = MagicMock(return_value=None)  # type: ignore[method-assign]
+
+    def _tx_job(self, weight: float) -> MinerTxJob:
+        tx = TxJob(TX1_DATA).get_tx()
+        tx.weight = weight
+        return MinerTxJob(TxJob(bytes(tx)))
+
+    def _weight_sent(self) -> float:
+        mock = cast(MagicMock, self.protocol.send_request)
+        return float(mock.mock_calls[-1][1][1]["weight"])
+
+    def test_tx_job_asks_for_the_tx_weight(self):
+        # A miner with a weight below the tx weight must not get easier shares.
+        self.protocol.current_weight = 20.0
+        job = self._tx_job(32.0)
+        self.protocol.update_job(job, clean=True)
+        self.assertEqual(32.0, job.share_weight)
+        self.assertEqual(32.0, self._weight_sent())
+
+    def test_tx_job_lighter_than_the_miner_weight(self):
+        self.protocol.current_weight = 38.0
+        job = self._tx_job(32.0)
+        self.protocol.update_job(job, clean=True)
+        self.assertEqual(32.0, job.share_weight)
+
+    def test_block_job_uses_the_miner_weight(self):
+        self.protocol.current_weight = 20.0
+        job = MinerBlockJob(BLOCK_DATA_1, 0)
+        self.protocol.update_job(job, clean=False)
+        self.assertEqual(20.0, job.share_weight)
+        self.assertEqual(20.0, self._weight_sent())
+
+    def test_weak_share_does_not_spend_the_tx_job(self):
+        # A hash that meets the miner weight but not the tx weight is refused, and
+        # the job stays open, so a real solution for it is still accepted.
+        self.protocol.current_weight = 8.0
+        job = self._tx_job(TxJob(TX1_DATA).get_tx().weight)
+        self.protocol.update_job(job, clean=True)
+        obj = job.get_object()
+        weak = None
+        for nonce in range(1_000_000):
+            obj.nonce = nonce
+            obj.update_hash()
+            if obj.verify_pow(override_weight=8.0) and not obj.verify_pow():
+                weak = nonce
+                break
+        self.assertIsNotNone(weak)
+        self.protocol.method_submit(
+            params={"job_id": job.uuid.hex(), "nonce": f"{weak:x}"}, msgid=1
+        )
+        self.assertEqual(
+            StratumProtocol.INVALID_SOLUTION,
+            cast(MagicMock, self.protocol.send_error).mock_calls[-1][1][1],
+        )
+        self.assertIsNone(job.submitted_at)
+        self.assertEqual(0, self.protocol.completed_jobs)
+
+
 class TickerTestCase(FakeTimeMixin, unittest.TestCase):
     def tearDown(self):
         self.disable_fake_time()
